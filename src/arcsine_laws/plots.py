@@ -291,12 +291,17 @@ def plot_positive_intervals(ax: Axes, one: Paths, y: float) -> Axes:
     """Highlight (in the same sense of a highlighter pen) intervals over which
     the random walk is positive.
 
+    The legend label gives the time positive as a fraction of the total time,
+    so it reads the same whether or not the walk was rescaled onto [0, 1].
+
     Parameters
     ----------
     ax : Axes
         Axes to draw on.
     one : Paths
         The path (singular) to draw from.
+    y : float
+        Height, in data coordinates, at which to draw the highlighted bars.
 
     Returns
     -------
@@ -307,7 +312,7 @@ def plot_positive_intervals(ax: Axes, one: Paths, y: float) -> Axes:
     # with a non-positive step at each end so every run has both a rise and a
     # fall in the differences.
     t = one.t
-    time_positive = one.time_positive()[0]
+    fraction_positive = one.time_positive()[0] / (t[-1] - t[0])
     positive = one.positive_steps()[0].astype(int)
     changes = np.diff(np.concatenate([[0], positive, [0]]))
     starts = np.flatnonzero(changes == 1)
@@ -323,7 +328,7 @@ def plot_positive_intervals(ax: Axes, one: Paths, y: float) -> Axes:
         capstyle="butt",
         clip_on=False,
         zorder=3,
-        label=f"time positive: {time_positive:2.0%}",
+        label=f"time positive: {fraction_positive:2.0%}",
     )
     return ax
 
@@ -339,6 +344,7 @@ def plot_histogram(
     reference: Distribution | None = None,
     reference_label: str = "reference",
     color: str = Colors.BLUE,
+    highlight: float | None = None,
 ) -> Axes:
     """Histogram of samples, optionally against a reference density.
 
@@ -374,6 +380,9 @@ def plot_histogram(
         Legend label for the reference density.
     color : str, default Colors.BLUE
         Fill color of the bars.
+    highlight : float, optional
+        A value whose bar is filled in orange, e.g. the endpoint of the path
+        highlighted by `plot_paths`.
 
     Returns
     -------
@@ -388,7 +397,7 @@ def plot_histogram(
         hist_bins = bins.tolist()
     else:
         hist_bins = bins
-    heights, edges, _ = ax.hist(
+    heights, edges, bars = ax.hist(
         values,
         bins=hist_bins,
         density=density,
@@ -397,6 +406,11 @@ def plot_histogram(
         linewidth=0.5,
         label="simulated",
     )
+    if highlight is not None:
+        # Bins are half open, [left, right), except the last, which is closed.
+        i = np.searchsorted(edges, highlight, side="right") - 1
+        i = np.clip(i, 0, len(heights) - 1)
+        bars[i].set_facecolor(Colors.ORANGE)
     if reference is not None:
         scale = 1.0 if density else len(values) * np.diff(edges).mean()
         grid = np.linspace(reference.ppf(1e-4), reference.ppf(1 - 1e-4), 1000)
@@ -419,18 +433,67 @@ def plot_histogram(
 #-----------------------------------------------------------------------------
 # Helpers.
 #-----------------------------------------------------------------------------
+def lattice_bins(
+    values: np.ndarray,
+    max_bins: int = 200,
+) -> list[float] | None:
+    """Bin edges for samples from an evenly spaced lattice.
+
+    Edges fall halfway between lattice points, so no point sits on an edge.
+    With more than `max_bins` lattice points, neighbouring points are grouped,
+    each bin holding the same number of points, give or take one. Bins are
+    then not quite of equal width, so plot densities rather than counts.
+
+    Values are rounded before comparing, so floating point noise, e.g. in the
+    time positive of a rescaled walk, doesn't split a lattice point in two.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        One dimensional array of samples.
+    max_bins : int, default 200
+        Most bins to return.
+
+    Returns
+    -------
+    list of float or None
+        Bin edges, or None if the values don't lie on an evenly spaced lattice.
+    """
+    points = np.unique(np.round(values, 9))
+    if len(points) == 1:
+        return [points[0] - 0.5, points[0] + 0.5]
+    spacing = np.diff(points).min()
+    steps = (points - points[0]) / spacing
+    # Absolute tolerance: steps can be large, and a relative one would then
+    # accept continuous data as a lattice.
+    if not np.allclose(steps, np.round(steps), rtol=0.0, atol=1e-6):
+        return None
+    # The full lattice, including any points with no samples.
+    n_points = int(np.round(steps[-1])) + 1
+    if n_points > 10 * len(points):
+        # Mostly empty, so not usefully a lattice.
+        return None
+    lattice = points[0] + spacing * np.arange(n_points)
+    midpoints = np.concatenate([
+        [lattice[0] - spacing / 2],
+        lattice + spacing / 2,
+    ])
+    points_per_bin = int(np.ceil(n_points / max_bins))
+    n_bins = int(np.ceil(n_points / points_per_bin))
+    # Indices into midpoints; consecutive bins differ by at most one point.
+    groups = np.round(np.linspace(0, n_points, n_bins + 1)).astype(int)
+    return midpoints[groups].tolist()
+
+
 def _default_bins(values: np.ndarray) -> int | list[float]:
-    lattice = np.unique(values)
-    if len(lattice) > 200:
+    # One bin per lattice point if there are at most 200 of them, else group
+    # the points into about 50 bins.
+    one_per_point = lattice_bins(values, max_bins=len(values))
+    if one_per_point is None:
         return 50
-    if len(lattice) == 1:
-        return [lattice[0] - 0.5, lattice[0] + 0.5]
-    # Edges halfway between neighbouring lattice points, plus half a spacing
-    # beyond each end.
-    midpoints = (lattice[:-1] + lattice[1:]) / 2
-    first = lattice[0] - (midpoints[0] - lattice[0])
-    last = lattice[-1] + (lattice[-1] - midpoints[-1])
-    return [first, *midpoints.tolist(), last]
+    if len(one_per_point) - 1 <= 200:
+        return one_per_point
+    return lattice_bins(values, max_bins=50) or 50
 
 
 def _tidy(ax: Axes) -> None:
