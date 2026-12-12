@@ -345,6 +345,7 @@ def plot_histogram(
     reference_label: str = "reference",
     color: str = Colors.BLUE,
     highlight: float | None = None,
+    out_of: int | None = None,
 ) -> Axes:
     """Histogram of samples, optionally against a reference density.
 
@@ -356,6 +357,8 @@ def plot_histogram(
     per bin, assuming equal width bins:
 
         n_samples * bin_width * pdf(x)
+
+    with `out_of` in place of n_samples, if given.
 
     A reference density may be unbounded, like the arcsine density at 0 and 1.
     The y-axis is then capped a little above the tallest bar, or the density
@@ -383,6 +386,10 @@ def plot_histogram(
     highlight : float, optional
         A value whose bar is filled in orange, e.g. the endpoint of the path
         highlighted by `plot_paths`.
+    out_of : int, optional
+        Scale the bar heights to counts out of this many samples, e.g. 100 so
+        a bar reads as "games out of 100". Overrides `density`. Bins should
+        have equal widths, or bar heights aren't comparable.
 
     Returns
     -------
@@ -397,10 +404,15 @@ def plot_histogram(
         hist_bins = bins.tolist()
     else:
         hist_bins = bins
+    weights = None
+    if out_of is not None:
+        density = False
+        weights = np.full(len(values), out_of / len(values))
     heights, edges, bars = ax.hist(
         values,
         bins=hist_bins,
         density=density,
+        weights=weights,
         color=color,
         edgecolor="white",
         linewidth=0.5,
@@ -412,7 +424,8 @@ def plot_histogram(
         i = np.clip(i, 0, len(heights) - 1)
         bars[i].set_facecolor(Colors.ORANGE)
     if reference is not None:
-        scale = 1.0 if density else len(values) * np.diff(edges).mean()
+        n_samples = len(values) if out_of is None else out_of
+        scale = 1.0 if density else n_samples * np.diff(edges).mean()
         grid = np.linspace(reference.ppf(1e-4), reference.ppf(1 - 1e-4), 1000)
         curve = scale * reference.pdf(grid)
         ax.plot(
